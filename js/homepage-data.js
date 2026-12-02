@@ -73,17 +73,21 @@ const HOMEPAGE_DATA = {
     }
 ],
     changelog: {
-    "version": "v11.03.09",
-    "date": "2026年11月3日",
+    "version": "v12.02.16",
+    "date": "2026年12月2日",
     "sections": [
         {
-            "icon": "📌",
-            "title": "新增板块",
+            "icon": "🆕",
+            "title": "新增功能",
             "type": "new",
             "items": [
                 {
-                    "title": "新增【站长其他网站】板块",
-                    "desc": "都是一些站长制作的其他实用小网站"
+                    "title": "PDF工具支持批量转换",
+                    "desc": "PDF转图片支持一次上传多个PDF、按文件分组选页批量转换；Office转PDF支持批量上传Word/Excel逐个转换，结果可单个下载或打包ZIP"
+                },
+                {
+                    "title": "图片转PDF支持批量输出",
+                    "desc": "新增输出方式选择：可合并为一个PDF，也可每张图片单独生成PDF并批量下载"
                 }
             ]
         }

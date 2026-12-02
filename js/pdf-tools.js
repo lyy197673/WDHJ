@@ -1228,43 +1228,53 @@ const PDFTools = {
     },
 
     // =============================================
-    // PDF to Images (sub-tool)
+    // PDF to Images (sub-tool, batch)
     // =============================================
     _renderPdf2Img(container) {
         const state = {
-            pdfFile: null,
-            pdfName: '',
-            pdfDoc: null,
-            pages: [],          // { id, pageNum, thumbCanvas, thumbUrl }
+            files: [],       // { id, name, size, pdfDoc, pages: [{ id, fileId, pageNum, thumbCanvas, thumbUrl }] }
             format: 'image/png',
             quality: 92,
-            convertedBlobs: [], // { pageNum, blob }
-            totalFileSize: 0
+            results: []      // { fileName, blob }
         };
 
         const selection = new SelectionManager();
+        const resultSelection = new Set();
 
         container.innerHTML = `
             <div id="pdf2img-upload"></div>
             <div id="pdf2img-info" class="stats-row hidden">
+                <div class="stat-card">
+                    <div class="stat-value" id="pdf2img-stat-files">0</div>
+                    <div class="stat-label">PDF 文件</div>
+                </div>
                 <div class="stat-card">
                     <div class="stat-value" id="pdf2img-stat-pages">0</div>
                     <div class="stat-label">总页数</div>
                 </div>
                 <div class="stat-card">
                     <div class="stat-value" id="pdf2img-stat-size">0 B</div>
-                    <div class="stat-label">文件大小</div>
+                    <div class="stat-label">总大小</div>
                 </div>
+            </div>
+            <div id="pdf2img-files" class="file-list hidden">
+                <div class="file-list-header">
+                    <span id="pdf2img-file-count">已添加 0 个文件</span>
+                    <div class="file-list-actions">
+                        <button class="btn btn-sm" id="pdf2img-clear-all">清空全部</button>
+                    </div>
+                </div>
+                <div class="file-list-view" id="pdf2img-file-list"></div>
             </div>
             <div id="pdf2img-pages" class="file-list hidden">
                 <div class="file-list-header">
-                    <span id="pdf2img-count">已选择 0 页</span>
+                    <span id="pdf2img-count">已选择 0 / 0 页</span>
                     <div class="file-list-actions">
                         <button class="btn btn-sm" id="pdf2img-select-all">全选</button>
                         <button class="btn btn-sm" id="pdf2img-invert">反选</button>
                     </div>
                 </div>
-                <div class="pdf-page-grid" id="pdf2img-grid"></div>
+                <div id="pdf2img-groups"></div>
             </div>
             <div id="pdf2img-controls" class="controls-panel hidden">
                 <h4>输出设置</h4>
@@ -1307,10 +1317,15 @@ const PDFTools = {
         const el = {
             upload: container.querySelector('#pdf2img-upload'),
             info: container.querySelector('#pdf2img-info'),
+            statFiles: container.querySelector('#pdf2img-stat-files'),
             statPages: container.querySelector('#pdf2img-stat-pages'),
             statSize: container.querySelector('#pdf2img-stat-size'),
+            filesSection: container.querySelector('#pdf2img-files'),
+            fileCount: container.querySelector('#pdf2img-file-count'),
+            fileList: container.querySelector('#pdf2img-file-list'),
+            btnClearAll: container.querySelector('#pdf2img-clear-all'),
             pagesSection: container.querySelector('#pdf2img-pages'),
-            grid: container.querySelector('#pdf2img-grid'),
+            groups: container.querySelector('#pdf2img-groups'),
             count: container.querySelector('#pdf2img-count'),
             controls: container.querySelector('#pdf2img-controls'),
             formatSelect: container.querySelector('#pdf2img-format'),
@@ -1333,49 +1348,197 @@ const PDFTools = {
         pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.worker.min.js';
 
         // ---- UI helpers ----
+        function allPages() {
+            return state.files.reduce((acc, f) => acc.concat(f.pages), []);
+        }
+
         function updateCount() {
             el.count.textContent = `已选择 ${selection.count} / ${selection.total} 页`;
         }
 
+        function updateStats() {
+            const pages = allPages();
+            el.fileCount.textContent = `已添加 ${state.files.length} 个文件`;
+            el.statFiles.textContent = state.files.length;
+            el.statPages.textContent = pages.length;
+            el.statSize.textContent = Utils.formatSize(state.files.reduce((sum, f) => sum + f.size, 0));
+        }
+
         function updateActionInfo() {
-            const converted = state.convertedBlobs.length;
-            el.actionInfo.textContent = converted > 0
-                ? `已转换 ${converted} 页`
+            el.actionInfo.textContent = state.results.length > 0
+                ? `已转换 ${state.results.length} 页`
                 : '';
         }
 
-        // ---- Results selection state ----
-        const resultSelection = new Set();
+        function showSections(hasFiles) {
+            el.info.classList.toggle('hidden', !hasFiles);
+            el.filesSection.classList.toggle('hidden', !hasFiles);
+            el.pagesSection.classList.toggle('hidden', !hasFiles);
+            el.controls.classList.toggle('hidden', !hasFiles);
+            el.actions.classList.toggle('hidden', !hasFiles);
+        }
 
-        // ---- Render results list with checkboxes and download buttons ----
+        function clearResults() {
+            state.results = [];
+            resultSelection.clear();
+            el.resultsSection.classList.add('hidden');
+            el.resultList.innerHTML = '';
+            updateActionInfo();
+        }
+
+        // 批量输出时避免同名文件互相覆盖
+        function uniqueName(name, used) {
+            if (!used.has(name)) {
+                used.add(name);
+                return name;
+            }
+            const dot = name.lastIndexOf('.');
+            const base = dot > 0 ? name.slice(0, dot) : name;
+            const ext = dot > 0 ? name.slice(dot) : '';
+            let i = 2;
+            let candidate = `${base}(${i})${ext}`;
+            while (used.has(candidate)) {
+                i++;
+                candidate = `${base}(${i})${ext}`;
+            }
+            used.add(candidate);
+            return candidate;
+        }
+
+        // ---- Render added PDF files ----
+        function renderFileList() {
+            el.fileList.innerHTML = '';
+            state.files.forEach(item => {
+                const row = document.createElement('div');
+                row.className = 'file-list-row';
+                row.innerHTML = `
+                    <div class="file-list-row-info">
+                        <div class="file-list-row-name" title="${item.name}">${item.name}</div>
+                        <div class="file-list-row-meta">${item.pages.length} 页 · ${Utils.formatSize(item.size)}</div>
+                    </div>
+                    <button class="btn btn-sm file-remove-btn" title="移除该文件">移除</button>
+                `;
+                row.querySelector('.file-remove-btn').onclick = () => {
+                    state.files = state.files.filter(f => f.id !== item.id);
+                    selection.setItems(allPages());
+                    clearResults();
+                    renderFileList();
+                    renderPageGroups();
+                    showSections(state.files.length > 0);
+                };
+                el.fileList.appendChild(row);
+            });
+            updateStats();
+        }
+
+        // ---- Render page grid grouped by source PDF ----
+        function renderPageGroups() {
+            el.groups.innerHTML = '';
+            const pages = allPages();
+
+            state.files.forEach(item => {
+                const group = document.createElement('div');
+                group.className = 'pdf-page-group';
+
+                const header = document.createElement('div');
+                header.className = 'pdf-page-group-header';
+
+                const title = document.createElement('div');
+                title.className = 'pdf-page-group-title';
+                title.innerHTML = `
+                    <span class="pdf-page-group-name" title="${item.name}">${item.name}</span>
+                    <span class="pdf-page-group-meta">${item.pages.length} 页</span>
+                `;
+
+                const pageIds = item.pages.map(p => p.id);
+                const allSelected = pageIds.length > 0 && pageIds.every(id => selection.isSelected(id));
+                const groupBtn = document.createElement('button');
+                groupBtn.className = 'btn btn-sm';
+                groupBtn.textContent = allSelected ? '取消本组' : '全选本组';
+                groupBtn.onclick = () => {
+                    pageIds.forEach(id => {
+                        if (allSelected) selection.selectedIds.delete(id);
+                        else selection.selectedIds.add(id);
+                    });
+                    renderPageGroups();
+                };
+
+                header.appendChild(title);
+                header.appendChild(groupBtn);
+                group.appendChild(header);
+
+                const grid = document.createElement('div');
+                grid.className = 'pdf-page-grid';
+
+                item.pages.forEach(page => {
+                    const div = document.createElement('div');
+                    div.className = 'pdf-page-item' + (selection.isSelected(page.id) ? ' selected' : '');
+                    div.dataset.id = page.id;
+
+                    const checkbox = document.createElement('input');
+                    checkbox.type = 'checkbox';
+                    checkbox.className = 'file-item-checkbox';
+                    checkbox.checked = selection.isSelected(page.id);
+                    checkbox.onclick = (e) => {
+                        e.stopPropagation();
+                        selection.toggle(page.id);
+                        renderPageGroups();
+                    };
+
+                    const canvas = document.createElement('canvas');
+                    canvas.width = page.thumbCanvas.width;
+                    canvas.height = page.thumbCanvas.height;
+                    canvas.getContext('2d').drawImage(page.thumbCanvas, 0, 0);
+
+                    const pageNum = document.createElement('div');
+                    pageNum.className = 'page-num';
+                    pageNum.textContent = `第 ${page.pageNum} 页`;
+
+                    div.appendChild(checkbox);
+                    div.appendChild(canvas);
+                    div.appendChild(pageNum);
+
+                    // Click canvas for lightbox preview
+                    canvas.onclick = (e) => {
+                        e.stopPropagation();
+                        const idx = pages.findIndex(p => p.id === page.id);
+                        Lightbox.open(pages.map(p => p.thumbUrl), idx);
+                    };
+
+                    grid.appendChild(div);
+                });
+
+                group.appendChild(grid);
+                el.groups.appendChild(group);
+            });
+
+            updateCount();
+        }
+
+        // ---- Render conversion results ----
         function renderResultsList() {
-            const extMap = { 'image/png': 'png', 'image/jpeg': 'jpg' };
-            const ext = extMap[state.format] || 'png';
-            const baseName = Utils.getBaseName(state.pdfName) || 'PDF';
-
-            if (state.convertedBlobs.length === 0) {
+            if (state.results.length === 0) {
                 el.resultsSection.classList.add('hidden');
                 return;
             }
 
             el.resultsSection.classList.remove('hidden');
-            el.resultCount.textContent = `已转换 ${state.convertedBlobs.length} 页`;
+            el.resultCount.textContent = `已转换 ${state.results.length} 页`;
             el.resultList.innerHTML = '';
 
             // Init all selected
             if (resultSelection.size === 0) {
-                state.convertedBlobs.forEach((item, idx) => resultSelection.add(idx));
+                state.results.forEach((item, idx) => resultSelection.add(idx));
             }
 
-            state.convertedBlobs.forEach((item, idx) => {
-                const fileName = `${baseName}_第${item.pageNum}页.${ext}`;
+            state.results.forEach((item, idx) => {
                 const checked = resultSelection.has(idx);
                 const row = document.createElement('div');
                 row.className = 'file-list-row' + (checked ? ' selected' : '');
                 row.innerHTML = `
                     <input type="checkbox" class="file-cb" ${checked ? 'checked' : ''}>
                     <div class="file-list-row-info">
-                        <div class="file-list-row-name">${fileName}</div>
+                        <div class="file-list-row-name">${item.fileName}</div>
                         <div class="file-list-row-meta">${Utils.formatSize(item.blob.size)}</div>
                     </div>
                     <button class="btn btn-sm btn-primary result-dl-btn">下载</button>
@@ -1390,7 +1553,7 @@ const PDFTools = {
                     }
                 };
                 row.querySelector('.result-dl-btn').onclick = () => {
-                    Utils.downloadBlob(item.blob, fileName);
+                    Utils.downloadBlob(item.blob, item.fileName);
                 };
                 el.resultList.appendChild(row);
             });
@@ -1398,13 +1561,13 @@ const PDFTools = {
 
         // ---- Result selection buttons ----
         el.btnResSelectAll.onclick = () => {
-            state.convertedBlobs.forEach((item, idx) => resultSelection.add(idx));
+            state.results.forEach((item, idx) => resultSelection.add(idx));
             renderResultsList();
         };
 
         el.btnResInvert.onclick = () => {
             const newSet = new Set();
-            state.convertedBlobs.forEach((item, idx) => {
+            state.results.forEach((item, idx) => {
                 if (!resultSelection.has(idx)) newSet.add(idx);
             });
             resultSelection.clear();
@@ -1413,154 +1576,111 @@ const PDFTools = {
         };
 
         el.btnResDlSelected.onclick = async () => {
-            const extMap = { 'image/png': 'png', 'image/jpeg': 'jpg' };
-            const ext = extMap[state.format] || 'png';
-            const baseName = Utils.getBaseName(state.pdfName) || 'PDF';
-            const selected = state.convertedBlobs.filter((item, idx) => resultSelection.has(idx));
+            const selected = state.results.filter((item, idx) => resultSelection.has(idx));
             if (selected.length === 0) {
                 Toast.warning('请先勾选要下载的文件');
                 return;
             }
-            const files = selected.map(item => ({
-                name: `${baseName}_第${item.pageNum}页.${ext}`,
-                blob: item.blob
-            }));
-            await batchDownload(files);
+            await batchDownload(selected.map(item => ({ name: item.fileName, blob: item.blob })));
         };
 
-        function showSections(hasFile) {
-            el.info.classList.toggle('hidden', !hasFile);
-            el.pagesSection.classList.toggle('hidden', !hasFile);
-            el.controls.classList.toggle('hidden', !hasFile);
-            el.actions.classList.toggle('hidden', !hasFile);
-        }
-
-        // ---- Render page grid ----
-        function renderPageGrid() {
-            el.grid.innerHTML = '';
-            state.pages.forEach(page => {
-                const div = document.createElement('div');
-                div.className = 'pdf-page-item' + (selection.isSelected(page.id) ? ' selected' : '');
-                div.dataset.id = page.id;
-
-                const checkbox = document.createElement('input');
-                checkbox.type = 'checkbox';
-                checkbox.className = 'file-item-checkbox';
-                checkbox.checked = selection.isSelected(page.id);
-                checkbox.onclick = (e) => {
-                    e.stopPropagation();
-                    selection.toggle(page.id);
-                    renderPageGrid();
-                };
-
-                const canvas = document.createElement('canvas');
-                canvas.width = page.thumbCanvas.width;
-                canvas.height = page.thumbCanvas.height;
-                canvas.getContext('2d').drawImage(page.thumbCanvas, 0, 0);
-
-                const pageNum = document.createElement('div');
-                pageNum.className = 'page-num';
-                pageNum.textContent = `第 ${page.pageNum} 页`;
-
-                div.appendChild(checkbox);
-                div.appendChild(canvas);
-                div.appendChild(pageNum);
-
-                // Click canvas for lightbox preview
-                canvas.onclick = (e) => {
-                    e.stopPropagation();
-                    const images = state.pages.map(p => p.thumbUrl);
-                    const idx = state.pages.findIndex(p => p.id === page.id);
-                    Lightbox.open(images, idx);
-                };
-
-                el.grid.appendChild(div);
-            });
-            updateCount();
-        }
-
-        // ---- Upload ----
+        // ---- Upload (multiple PDFs) ----
         FileUpload.createUploadArea(el.upload, {
             accept: '.pdf',
-            multiple: false,
-            hint: '支持单个 PDF 文件',
+            multiple: true,
+            hint: '支持多个 PDF 文件，可一次批量转换',
             onFiles: async (files) => {
-                const file = files.find(f => f.name.toLowerCase().endsWith('.pdf'));
-                if (!file) {
+                const pdfFiles = files.filter(f => f.name.toLowerCase().endsWith('.pdf'));
+                if (pdfFiles.length === 0) {
                     Toast.warning('请选择 PDF 文件');
                     return;
                 }
 
                 Loading.show('正在加载 PDF...');
+                let added = 0;
 
-                try {
-                    // Reset state
-                    state.pdfFile = file;
-                    state.pdfName = file.name;
-                    state.totalFileSize = file.size;
-                    state.pages = [];
-                    state.convertedBlobs = [];
-                    resultSelection.clear();
-                    el.resultsSection.classList.add('hidden');
+                for (let i = 0; i < pdfFiles.length; i++) {
+                    const file = pdfFiles[i];
+                    Loading.progress(Math.round(i / pdfFiles.length * 100));
+                    Loading.setText(`正在加载 ${file.name}（${i + 1}/${pdfFiles.length}）...`);
 
-                    const arrayBuffer = await Utils.readAsArrayBuffer(file);
-                    const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-                    state.pdfDoc = pdfDoc;
+                    try {
+                        const arrayBuffer = await Utils.readAsArrayBuffer(file);
+                        const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer.slice(0) }).promise;
+                        const fileId = Utils.uid();
+                        const pages = [];
 
-                    const totalPages = pdfDoc.numPages;
+                        for (let p = 1; p <= pdfDoc.numPages; p++) {
+                            Loading.setText(`正在渲染 ${file.name} 第 ${p}/${pdfDoc.numPages} 页...`);
 
-                    for (let i = 1; i <= totalPages; i++) {
-                        Loading.progress(Math.round(i / totalPages * 80));
-                        Loading.setText(`正在渲染第 ${i} 页...`);
+                            const page = await pdfDoc.getPage(p);
+                            const viewport = page.getViewport({ scale: 0.5 });
 
-                        const page = await pdfDoc.getPage(i);
-                        const viewport = page.getViewport({ scale: 0.5 });
+                            const thumbCanvas = document.createElement('canvas');
+                            thumbCanvas.width = viewport.width;
+                            thumbCanvas.height = viewport.height;
+                            await page.render({ canvasContext: thumbCanvas.getContext('2d'), viewport }).promise;
 
-                        const thumbCanvas = document.createElement('canvas');
-                        thumbCanvas.width = viewport.width;
-                        thumbCanvas.height = viewport.height;
-                        const ctx = thumbCanvas.getContext('2d');
+                            pages.push({
+                                id: Utils.uid(),
+                                fileId,
+                                pageNum: p,
+                                thumbCanvas,
+                                thumbUrl: thumbCanvas.toDataURL('image/png')
+                            });
+                        }
 
-                        await page.render({ canvasContext: ctx, viewport }).promise;
-
-                        const thumbUrl = thumbCanvas.toDataURL('image/png');
-
-                        state.pages.push({
-                            id: Utils.uid(),
-                            pageNum: i,
-                            thumbCanvas: thumbCanvas,
-                            thumbUrl: thumbUrl
+                        state.files.push({
+                            id: fileId,
+                            name: file.name,
+                            size: file.size,
+                            pdfDoc,
+                            pages
                         });
+                        added++;
+                    } catch (e) {
+                        console.warn('Failed to load PDF:', file.name, e);
+                        Toast.warning(`${file.name} 加载失败，已跳过`);
                     }
-
-                    Loading.hide();
-
-                    // Update UI
-                    selection.setItems(state.pages);
-                    renderPageGrid();
-                    showSections(true);
-
-                    el.statPages.textContent = totalPages;
-                    el.statSize.textContent = Utils.formatSize(file.size);
-
-                    Toast.success(`已加载 PDF，共 ${totalPages} 页`);
-                } catch (err) {
-                    Loading.hide();
-                    console.error('Failed to load PDF:', err);
-                    Toast.error('PDF 加载失败: ' + err.message);
                 }
+
+                Loading.hide();
+
+                if (state.files.length === 0) {
+                    Toast.warning('没有成功加载任何 PDF 文件');
+                    return;
+                }
+
+                selection.setItems(allPages());
+                clearResults();
+                renderFileList();
+                renderPageGroups();
+                showSections(true);
+
+                Toast.success(`已添加 ${added} 个 PDF 文件，共 ${allPages().length} 页`);
             }
         });
+
+        // ---- Clear all ----
+        el.btnClearAll.onclick = () => {
+            state.files = [];
+            selection.setItems([]);
+            clearResults();
+            renderFileList();
+            renderPageGroups();
+            showSections(false);
+            Toast.info('已清空所有文件');
+        };
 
         // ---- Selection buttons ----
         el.btnSelectAll.onclick = () => {
             selection.selectAll();
-            renderPageGrid();
+            renderPageGroups();
         };
 
         el.btnInvert.onclick = () => {
             selection.invertSelection();
-            renderPageGrid();
+            renderPageGroups();
         };
 
         // ---- Quality slider ----
@@ -1576,25 +1696,28 @@ const PDFTools = {
                 return;
             }
 
-            if (!state.pdfDoc) {
-                Toast.warning('请先上传 PDF 文件');
-                return;
-            }
-
             state.format = el.formatSelect.value;
             state.quality = parseInt(el.qualitySlider.value) || 92;
 
-            Loading.show('正在转换页面...');
+            const extMap = { 'image/png': 'png', 'image/jpeg': 'jpg' };
+            const ext = extMap[state.format] || 'png';
+            const usedNames = new Set();
 
-            state.convertedBlobs = [];
+            Loading.show('正在转换页面...');
+            state.results = [];
+            resultSelection.clear();
+            el.resultsSection.classList.add('hidden');
 
             try {
                 for (let i = 0; i < selected.length; i++) {
                     const pageItem = selected[i];
-                    Loading.progress(Math.round((i + 1) / selected.length * 100));
-                    Loading.setText(`正在渲染第 ${pageItem.pageNum} 页...`);
+                    const file = state.files.find(f => f.id === pageItem.fileId);
+                    if (!file) continue;
 
-                    const page = await state.pdfDoc.getPage(pageItem.pageNum);
+                    Loading.progress(Math.round((i + 1) / selected.length * 100));
+                    Loading.setText(`正在转换 ${file.name} 第 ${pageItem.pageNum} 页...`);
+
+                    const page = await file.pdfDoc.getPage(pageItem.pageNum);
                     const viewport = page.getViewport({ scale: 2.0 });
 
                     const canvas = document.createElement('canvas');
@@ -1604,32 +1727,28 @@ const PDFTools = {
 
                     await page.render({ canvasContext: ctx, viewport }).promise;
 
-                    const mimeType = state.format;
-                    const quality = state.quality / 100;
-                    const blob = await Utils.canvasToBlob(canvas, mimeType, quality);
+                    const blob = await Utils.canvasToBlob(canvas, state.format, state.quality / 100);
+                    const baseName = Utils.getBaseName(file.name) || 'PDF';
+                    const fileName = uniqueName(`${baseName}_第${pageItem.pageNum}页.${ext}`, usedNames);
 
-                    state.convertedBlobs.push({
-                        pageNum: pageItem.pageNum,
-                        blob: blob
-                    });
+                    state.results.push({ fileName, blob });
                 }
 
                 Loading.hide();
 
                 renderResultsList();
                 updateActionInfo();
-                Toast.success(`已转换 ${selected.length} 页`);
+                Toast.success(`已转换 ${state.results.length} 页图片`);
             } catch (err) {
                 Loading.hide();
                 console.error('Convert failed:', err);
                 Toast.error('转换失败: ' + err.message);
             }
         };
-
     },
 
     // =============================================
-    // Image to PDF
+    // Image to PDF (batch)
     // =============================================
     _renderImg2Pdf(container) {
         const PAGE_SIZES = {
@@ -1638,8 +1757,11 @@ const PDFTools = {
         };
 
         const state = {
-            files: [] // { id, file, name, size, thumb, arrayBuffer, ext }
+            files: [],   // { id, file, name, size, thumb, arrayBuffer, ext }
+            results: []  // { fileName, blob }
         };
+
+        const resultSelection = new Set();
 
         container.innerHTML = `
             <div id="img2pdf-upload"></div>
@@ -1666,6 +1788,13 @@ const PDFTools = {
                 <h4>PDF 设置</h4>
                 <div class="controls-grid">
                     <div class="control-group">
+                        <label>输出方式</label>
+                        <select id="img2pdf-output-mode">
+                            <option value="merge">合并为一个 PDF</option>
+                            <option value="separate">每张图片单独生成 PDF</option>
+                        </select>
+                    </div>
+                    <div class="control-group">
                         <label>页面大小</label>
                         <select id="img2pdf-page-size">
                             <option value="a4">A4 (210 x 297mm)</option>
@@ -1690,6 +1819,17 @@ const PDFTools = {
                     </div>
                 </div>
             </div>
+            <div id="img2pdf-results" class="file-list hidden">
+                <div class="file-list-header">
+                    <span id="img2pdf-result-count">转换结果</span>
+                    <div class="file-list-actions">
+                        <button class="btn btn-sm" id="img2pdf-res-select-all">全选</button>
+                        <button class="btn btn-sm" id="img2pdf-res-invert">反选</button>
+                        <button class="btn btn-primary btn-sm" id="img2pdf-res-dl-selected">下载选中 (ZIP)</button>
+                    </div>
+                </div>
+                <div class="file-list-view" id="img2pdf-result-list"></div>
+            </div>
             <div id="img2pdf-actions" class="action-bar hidden">
                 <div class="action-bar-left">
                     <span id="img2pdf-action-info"></span>
@@ -1710,9 +1850,16 @@ const PDFTools = {
             grid: container.querySelector('#img2pdf-grid'),
             count: container.querySelector('#img2pdf-count'),
             controls: container.querySelector('#img2pdf-controls'),
+            outputMode: container.querySelector('#img2pdf-output-mode'),
             pageSize: container.querySelector('#img2pdf-page-size'),
             orientation: container.querySelector('#img2pdf-orientation'),
             position: container.querySelector('#img2pdf-position'),
+            resultsSection: container.querySelector('#img2pdf-results'),
+            resultList: container.querySelector('#img2pdf-result-list'),
+            resultCount: container.querySelector('#img2pdf-result-count'),
+            btnResSelectAll: container.querySelector('#img2pdf-res-select-all'),
+            btnResInvert: container.querySelector('#img2pdf-res-invert'),
+            btnResDlSelected: container.querySelector('#img2pdf-res-dl-selected'),
             actions: container.querySelector('#img2pdf-actions'),
             actionInfo: container.querySelector('#img2pdf-action-info'),
             btnGenerate: container.querySelector('#img2pdf-generate'),
@@ -1735,6 +1882,32 @@ const PDFTools = {
             el.filesSection.classList.toggle('hidden', !hasFiles);
             el.controls.classList.toggle('hidden', !hasFiles);
             el.actions.classList.toggle('hidden', !hasFiles);
+        }
+
+        function clearResults() {
+            state.results = [];
+            resultSelection.clear();
+            el.resultsSection.classList.add('hidden');
+            el.resultList.innerHTML = '';
+        }
+
+        // 批量输出时避免同名文件互相覆盖
+        function uniqueName(name, used) {
+            if (!used.has(name)) {
+                used.add(name);
+                return name;
+            }
+            const dot = name.lastIndexOf('.');
+            const base = dot > 0 ? name.slice(0, dot) : name;
+            const ext = dot > 0 ? name.slice(dot) : '';
+            let i = 2;
+            let candidate = `${base}(${i})${ext}`;
+            while (used.has(candidate)) {
+                i++;
+                candidate = `${base}(${i})${ext}`;
+            }
+            used.add(candidate);
+            return candidate;
         }
 
         // ---- Render file grid ----
@@ -1764,8 +1937,8 @@ const PDFTools = {
                 div.querySelector('.file-item-remove').onclick = (e) => {
                     e.stopPropagation();
                     state.files = state.files.filter(f => f.id !== item.id);
+                    clearResults();
                     renderFileGrid();
-                    updateStats();
                     showSections(state.files.length > 0);
                 };
 
@@ -1780,6 +1953,74 @@ const PDFTools = {
 
             updateStats();
         }
+
+        // ---- Render conversion results ----
+        function renderResultsList() {
+            if (state.results.length === 0) {
+                el.resultsSection.classList.add('hidden');
+                return;
+            }
+
+            el.resultsSection.classList.remove('hidden');
+            el.resultCount.textContent = `已生成 ${state.results.length} 个 PDF`;
+            el.resultList.innerHTML = '';
+
+            if (resultSelection.size === 0) {
+                state.results.forEach((item, idx) => resultSelection.add(idx));
+            }
+
+            state.results.forEach((item, idx) => {
+                const checked = resultSelection.has(idx);
+                const row = document.createElement('div');
+                row.className = 'file-list-row' + (checked ? ' selected' : '');
+                row.innerHTML = `
+                    <input type="checkbox" class="file-cb" ${checked ? 'checked' : ''}>
+                    <div class="file-list-row-info">
+                        <div class="file-list-row-name">${item.fileName}</div>
+                        <div class="file-list-row-meta">${Utils.formatSize(item.blob.size)}</div>
+                    </div>
+                    <button class="btn btn-sm btn-primary result-dl-btn">下载</button>
+                `;
+                row.querySelector('.file-cb').onchange = () => {
+                    if (resultSelection.has(idx)) {
+                        resultSelection.delete(idx);
+                        row.classList.remove('selected');
+                    } else {
+                        resultSelection.add(idx);
+                        row.classList.add('selected');
+                    }
+                };
+                row.querySelector('.result-dl-btn').onclick = () => {
+                    Utils.downloadBlob(item.blob, item.fileName);
+                };
+                el.resultList.appendChild(row);
+            });
+        }
+
+        // ---- Result selection buttons ----
+        el.btnResSelectAll.onclick = () => {
+            state.results.forEach((item, idx) => resultSelection.add(idx));
+            renderResultsList();
+        };
+
+        el.btnResInvert.onclick = () => {
+            const newSet = new Set();
+            state.results.forEach((item, idx) => {
+                if (!resultSelection.has(idx)) newSet.add(idx);
+            });
+            resultSelection.clear();
+            newSet.forEach(id => resultSelection.add(id));
+            renderResultsList();
+        };
+
+        el.btnResDlSelected.onclick = async () => {
+            const selected = state.results.filter((item, idx) => resultSelection.has(idx));
+            if (selected.length === 0) {
+                Toast.warning('请先勾选要下载的文件');
+                return;
+            }
+            await batchDownload(selected.map(item => ({ name: item.fileName, blob: item.blob })));
+        };
 
         // ---- Upload Area ----
         FileUpload.createUploadArea(el.upload, {
@@ -1817,6 +2058,7 @@ const PDFTools = {
                 }
                 Loading.hide();
 
+                clearResults();
                 renderFileGrid();
                 showSections(true);
                 Toast.success(`已添加 ${imageFiles.length} 张图片`);
@@ -1826,10 +2068,84 @@ const PDFTools = {
         // ---- Clear all ----
         el.btnClear.onclick = () => {
             state.files = [];
+            clearResults();
             renderFileGrid();
             showSections(false);
             Toast.info('已清空所有图片');
         };
+
+        // ---- Build PDF from a list of images ----
+        async function buildPdf(items, onProgress = () => {}) {
+            const pdfDoc = await PDFLib.PDFDocument.create();
+            const pageSize = el.pageSize.value;
+            const orientation = el.orientation.value;
+            const position = el.position.value;
+
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                onProgress(i + 1, items.length);
+
+                // Embed image based on extension
+                let image;
+                const ext = item.ext;
+                if (ext === 'jpg' || ext === 'jpeg') {
+                    image = await pdfDoc.embedJpg(item.arrayBuffer);
+                } else {
+                    image = await pdfDoc.embedPng(item.arrayBuffer);
+                }
+
+                const imgWidth = image.width;
+                const imgHeight = image.height;
+
+                // Determine page dimensions
+                let pageWidth, pageHeight;
+                if (pageSize === 'auto') {
+                    pageWidth = imgWidth;
+                    pageHeight = imgHeight;
+                } else {
+                    const size = PAGE_SIZES[pageSize];
+                    if (orientation === 'landscape') {
+                        pageWidth = size.height;
+                        pageHeight = size.width;
+                    } else {
+                        pageWidth = size.width;
+                        pageHeight = size.height;
+                    }
+                }
+
+                const page = pdfDoc.addPage([pageWidth, pageHeight]);
+
+                // Calculate draw dimensions based on position setting
+                let drawW, drawH, drawX, drawY;
+
+                if (position === 'stretch') {
+                    // Stretch to fill entire page
+                    drawW = pageWidth;
+                    drawH = pageHeight;
+                    drawX = 0;
+                    drawY = 0;
+                } else {
+                    // Center / fit: scale to fit maintaining aspect ratio, centered
+                    const scale = Math.min(pageWidth / imgWidth, pageHeight / imgHeight);
+                    drawW = imgWidth * scale;
+                    drawH = imgHeight * scale;
+                    drawX = (pageWidth - drawW) / 2;
+                    drawY = (pageHeight - drawH) / 2;
+                }
+
+                // pdf-lib coordinate system: origin at bottom-left
+                // drawY is from top, so convert: y = pageHeight - drawY - drawH
+                page.drawImage(image, {
+                    x: drawX,
+                    y: pageHeight - drawY - drawH,
+                    width: drawW,
+                    height: drawH
+                });
+            }
+
+            const pdfBytes = await pdfDoc.save();
+            return new Blob([pdfBytes], { type: 'application/pdf' });
+        }
 
         // ---- Generate PDF ----
         el.btnGenerate.onclick = async () => {
@@ -1838,101 +2154,52 @@ const PDFTools = {
                 return;
             }
 
+            const mode = el.outputMode.value;
+            const usedNames = new Set();
+            const dateStr = new Date().toISOString().slice(0, 10);
+
             Loading.show('正在生成 PDF...');
+            state.results = [];
+            resultSelection.clear();
+            el.resultsSection.classList.add('hidden');
 
             try {
-                const pdfDoc = await PDFLib.PDFDocument.create();
-                const pageSize = el.pageSize.value;
-                const orientation = el.orientation.value;
-                const position = el.position.value;
+                if (mode === 'separate') {
+                    // 每张图片单独生成一个 PDF
+                    for (let i = 0; i < state.files.length; i++) {
+                        const item = state.files[i];
+                        Loading.progress(Math.round((i + 1) / state.files.length * 100));
+                        Loading.setText(`正在生成第 ${i + 1}/${state.files.length} 个 PDF...`);
 
-                for (let i = 0; i < state.files.length; i++) {
-                    const item = state.files[i];
-                    Loading.progress(Math.round((i + 1) / state.files.length * 100));
-                    Loading.setText(`正在处理第 ${i + 1} 张图片...`);
-
-                    // Embed image based on extension
-                    let image;
-                    const ext = item.ext;
-                    if (ext === 'jpg' || ext === 'jpeg') {
-                        image = await pdfDoc.embedJpg(item.arrayBuffer);
-                    } else {
-                        image = await pdfDoc.embedPng(item.arrayBuffer);
+                        const blob = await buildPdf([item]);
+                        const baseName = Utils.getBaseName(item.name) || `图片_${i + 1}`;
+                        state.results.push({
+                            fileName: uniqueName(`${baseName}.pdf`, usedNames),
+                            blob
+                        });
                     }
 
-                    const imgWidth = image.width;
-                    const imgHeight = image.height;
-
-                    // Determine page dimensions
-                    let pageWidth, pageHeight;
-                    if (pageSize === 'auto') {
-                        pageWidth = imgWidth;
-                        pageHeight = imgHeight;
-                    } else {
-                        const size = PAGE_SIZES[pageSize];
-                        if (orientation === 'landscape') {
-                            pageWidth = size.height;
-                            pageHeight = size.width;
-                        } else {
-                            pageWidth = size.width;
-                            pageHeight = size.height;
-                        }
-                    }
-
-                    const page = pdfDoc.addPage([pageWidth, pageHeight]);
-
-                    // Calculate draw dimensions based on position setting
-                    let drawW, drawH, drawX, drawY;
-
-                    if (position === 'stretch') {
-                        // Stretch to fill entire page
-                        drawW = pageWidth;
-                        drawH = pageHeight;
-                        drawX = 0;
-                        drawY = 0;
-                    } else if (position === 'fit') {
-                        // Scale to fit maintaining aspect ratio, centered
-                        const scaleW = pageWidth / imgWidth;
-                        const scaleH = pageHeight / imgHeight;
-                        const scale = Math.min(scaleW, scaleH);
-                        drawW = imgWidth * scale;
-                        drawH = imgHeight * scale;
-                        drawX = (pageWidth - drawW) / 2;
-                        drawY = (pageHeight - drawH) / 2;
-                    } else {
-                        // Center: scale to fit within page, centered (same as fit for safety)
-                        const scaleW = pageWidth / imgWidth;
-                        const scaleH = pageHeight / imgHeight;
-                        const scale = Math.min(scaleW, scaleH);
-                        drawW = imgWidth * scale;
-                        drawH = imgHeight * scale;
-                        drawX = (pageWidth - drawW) / 2;
-                        drawY = (pageHeight - drawH) / 2;
-                    }
-
-                    // pdf-lib coordinate system: origin at bottom-left
-                    // drawY is from top, so convert: y = pageHeight - drawY - drawH
-                    page.drawImage(image, {
-                        x: drawX,
-                        y: pageHeight - drawY - drawH,
-                        width: drawW,
-                        height: drawH
+                    Loading.hide();
+                    renderResultsList();
+                    Toast.success(`PDF 生成完成，共 ${state.results.length} 个文件`);
+                } else {
+                    // 合并为一个 PDF
+                    const blob = await buildPdf(state.files, (done, total) => {
+                        Loading.progress(Math.round(done / total * 100));
+                        Loading.setText(`正在处理第 ${done}/${total} 张图片...`);
                     });
+
+                    const baseName = state.files.length === 1
+                        ? Utils.getBaseName(state.files[0].name)
+                        : '图片合集';
+                    const fileName = `${baseName}_${dateStr}.pdf`;
+                    state.results.push({ fileName, blob });
+
+                    Loading.hide();
+                    renderResultsList();
+                    Utils.downloadBlob(blob, fileName);
+                    Toast.success(`PDF 生成完成，共 ${state.files.length} 页`);
                 }
-
-                Loading.setText('正在保存 PDF...');
-                const pdfBytes = await pdfDoc.save();
-                const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-
-                Loading.hide();
-
-                const baseName = state.files.length === 1
-                    ? Utils.getBaseName(state.files[0].name)
-                    : '图片合集';
-                const filename = `${baseName}_${new Date().toISOString().slice(0, 10)}.pdf`;
-                Utils.downloadBlob(blob, filename);
-
-                Toast.success(`PDF 生成完成，共 ${state.files.length} 页`);
             } catch (err) {
                 Loading.hide();
                 console.error('PDF generation failed:', err);
@@ -1942,122 +2209,335 @@ const PDFTools = {
     },
 
     // =============================================
-    // Office to PDF
+    // Office to PDF (batch)
     // =============================================
     _renderOffice2Pdf(container) {
+        const state = {
+            files: [],   // { id, file, name, size, arrayBuffer, ext }
+            results: []  // { fileName, blob }
+        };
+
+        const resultSelection = new Set();
+
         container.innerHTML = `
             <div id="office2pdf-upload"></div>
-            <div id="office2pdf-info" class="info-box" style="margin-top:12px">
+            <div id="office2pdf-info-box" class="info-box" style="margin-top:12px">
                 <strong>提示：</strong>本工具为纯前端转换，适用于简单文档。
                 Word 文档将提取文字内容生成 PDF，Excel 表格将以表格布局生成 PDF。
                 复杂排版、图片、图表等可能无法完整保留，如需精确转换请使用桌面办公软件。
             </div>
-            <div id="office2pdf-preview" class="hidden" style="margin-top:12px">
-                <div id="office2pdf-file-info" class="file-info-bar"></div>
+            <div id="office2pdf-info" class="stats-row hidden">
+                <div class="stat-card">
+                    <div class="stat-value" id="office2pdf-stat-count">0</div>
+                    <div class="stat-label">文件数量</div>
+                </div>
+                <div class="stat-card">
+                    <div class="stat-value" id="office2pdf-stat-size">0 B</div>
+                    <div class="stat-label">总大小</div>
+                </div>
+            </div>
+            <div id="office2pdf-files" class="file-list hidden">
+                <div class="file-list-header">
+                    <span id="office2pdf-file-count">已添加 0 个文件</span>
+                    <div class="file-list-actions">
+                        <button class="btn btn-sm" id="office2pdf-clear-all">清空全部</button>
+                    </div>
+                </div>
+                <div class="file-list-view" id="office2pdf-file-list"></div>
+            </div>
+            <div id="office2pdf-results" class="file-list hidden">
+                <div class="file-list-header">
+                    <span id="office2pdf-result-count">转换结果</span>
+                    <div class="file-list-actions">
+                        <button class="btn btn-sm" id="office2pdf-res-select-all">全选</button>
+                        <button class="btn btn-sm" id="office2pdf-res-invert">反选</button>
+                        <button class="btn btn-primary btn-sm" id="office2pdf-res-dl-selected">下载选中 (ZIP)</button>
+                    </div>
+                </div>
+                <div class="file-list-view" id="office2pdf-result-list"></div>
             </div>
             <div id="office2pdf-actions" class="action-bar hidden">
+                <div class="action-bar-left">
+                    <span id="office2pdf-action-info"></span>
+                </div>
                 <div class="action-bar-right">
                     <button class="btn btn-primary" id="office2pdf-generate">生成 PDF</button>
                 </div>
             </div>
         `;
 
-        const state = { file: null, arrayBuffer: null };
-
         const el = {
             upload: container.querySelector('#office2pdf-upload'),
+            infoBox: container.querySelector('#office2pdf-info-box'),
             info: container.querySelector('#office2pdf-info'),
-            preview: container.querySelector('#office2pdf-preview'),
-            fileInfo: container.querySelector('#office2pdf-file-info'),
+            statCount: container.querySelector('#office2pdf-stat-count'),
+            statSize: container.querySelector('#office2pdf-stat-size'),
+            filesSection: container.querySelector('#office2pdf-files'),
+            fileCount: container.querySelector('#office2pdf-file-count'),
+            fileList: container.querySelector('#office2pdf-file-list'),
+            btnClearAll: container.querySelector('#office2pdf-clear-all'),
+            resultsSection: container.querySelector('#office2pdf-results'),
+            resultList: container.querySelector('#office2pdf-result-list'),
+            resultCount: container.querySelector('#office2pdf-result-count'),
+            btnResSelectAll: container.querySelector('#office2pdf-res-select-all'),
+            btnResInvert: container.querySelector('#office2pdf-res-invert'),
+            btnResDlSelected: container.querySelector('#office2pdf-res-dl-selected'),
             actions: container.querySelector('#office2pdf-actions'),
+            actionInfo: container.querySelector('#office2pdf-action-info'),
             btnGenerate: container.querySelector('#office2pdf-generate')
         };
 
-        function showSections(hasFile) {
-            el.info.classList.toggle('hidden', hasFile);
-            el.preview.classList.toggle('hidden', !hasFile);
-            el.actions.classList.toggle('hidden', !hasFile);
+        function showSections(hasFiles) {
+            el.infoBox.classList.toggle('hidden', hasFiles);
+            el.info.classList.toggle('hidden', !hasFiles);
+            el.filesSection.classList.toggle('hidden', !hasFiles);
+            el.actions.classList.toggle('hidden', !hasFiles);
         }
 
-        function renderFileInfo() {
-            if (!state.file) return;
-            const ext = Utils.getExtension(state.file.name).toLowerCase();
-            const icon = ext === 'docx' ? 'W' : 'X';
-            const badge = ext === 'docx' ? 'Word' : 'Excel';
-            el.fileInfo.innerHTML = `
-                <div class="file-info-item">
-                    <span class="file-info-icon">${icon}</span>
-                    <span class="file-info-name" title="${state.file.name}">${state.file.name}</span>
-                    <span class="file-info-size">${Utils.formatSize(state.file.size)}</span>
-                    <span class="file-info-badge">${badge}</span>
-                    <button class="file-item-remove" id="office2pdf-clear" title="移除">&times;</button>
-                </div>
-            `;
-            container.querySelector('#office2pdf-clear').onclick = () => {
-                state.file = null;
-                state.arrayBuffer = null;
-                showSections(false);
-            };
+        function updateStats() {
+            const totalSize = state.files.reduce((sum, f) => sum + f.size, 0);
+            el.statCount.textContent = state.files.length;
+            el.statSize.textContent = Utils.formatSize(totalSize);
+            el.fileCount.textContent = `已添加 ${state.files.length} 个文件`;
+            el.actionInfo.textContent = state.files.length > 0
+                ? `共 ${state.files.length} 个文件，点击"生成 PDF"批量转换`
+                : '';
         }
 
-        // ---- Upload Area ----
+        function clearResults() {
+            state.results = [];
+            resultSelection.clear();
+            el.resultsSection.classList.add('hidden');
+            el.resultList.innerHTML = '';
+        }
+
+        // 批量输出时避免同名文件互相覆盖
+        function uniqueName(name, used) {
+            if (!used.has(name)) {
+                used.add(name);
+                return name;
+            }
+            const dot = name.lastIndexOf('.');
+            const base = dot > 0 ? name.slice(0, dot) : name;
+            const ext = dot > 0 ? name.slice(dot) : '';
+            let i = 2;
+            let candidate = `${base}(${i})${ext}`;
+            while (used.has(candidate)) {
+                i++;
+                candidate = `${base}(${i})${ext}`;
+            }
+            used.add(candidate);
+            return candidate;
+        }
+
+        function renderFileList() {
+            el.fileList.innerHTML = '';
+            state.files.forEach(item => {
+                const badge = item.ext === 'docx' ? 'Word' : 'Excel';
+                const row = document.createElement('div');
+                row.className = 'file-list-row';
+                row.innerHTML = `
+                    <div class="file-list-row-info">
+                        <div class="file-list-row-name" title="${item.name}">${item.name}</div>
+                        <div class="file-list-row-meta">${badge} · ${Utils.formatSize(item.size)}</div>
+                    </div>
+                    <button class="btn btn-sm file-remove-btn" title="移除该文件">移除</button>
+                `;
+                row.querySelector('.file-remove-btn').onclick = () => {
+                    state.files = state.files.filter(f => f.id !== item.id);
+                    clearResults();
+                    renderFileList();
+                    showSections(state.files.length > 0);
+                };
+                el.fileList.appendChild(row);
+            });
+            updateStats();
+        }
+
+        // ---- Render conversion results ----
+        function renderResultsList() {
+            if (state.results.length === 0) {
+                el.resultsSection.classList.add('hidden');
+                return;
+            }
+
+            el.resultsSection.classList.remove('hidden');
+            el.resultCount.textContent = `已生成 ${state.results.length} 个 PDF`;
+            el.resultList.innerHTML = '';
+
+            if (resultSelection.size === 0) {
+                state.results.forEach((item, idx) => resultSelection.add(idx));
+            }
+
+            state.results.forEach((item, idx) => {
+                const checked = resultSelection.has(idx);
+                const row = document.createElement('div');
+                row.className = 'file-list-row' + (checked ? ' selected' : '');
+                row.innerHTML = `
+                    <input type="checkbox" class="file-cb" ${checked ? 'checked' : ''}>
+                    <div class="file-list-row-info">
+                        <div class="file-list-row-name">${item.fileName}</div>
+                        <div class="file-list-row-meta">${Utils.formatSize(item.blob.size)}</div>
+                    </div>
+                    <button class="btn btn-sm btn-primary result-dl-btn">下载</button>
+                `;
+                row.querySelector('.file-cb').onchange = () => {
+                    if (resultSelection.has(idx)) {
+                        resultSelection.delete(idx);
+                        row.classList.remove('selected');
+                    } else {
+                        resultSelection.add(idx);
+                        row.classList.add('selected');
+                    }
+                };
+                row.querySelector('.result-dl-btn').onclick = () => {
+                    Utils.downloadBlob(item.blob, item.fileName);
+                };
+                el.resultList.appendChild(row);
+            });
+        }
+
+        // ---- Result selection buttons ----
+        el.btnResSelectAll.onclick = () => {
+            state.results.forEach((item, idx) => resultSelection.add(idx));
+            renderResultsList();
+        };
+
+        el.btnResInvert.onclick = () => {
+            const newSet = new Set();
+            state.results.forEach((item, idx) => {
+                if (!resultSelection.has(idx)) newSet.add(idx);
+            });
+            resultSelection.clear();
+            newSet.forEach(id => resultSelection.add(id));
+            renderResultsList();
+        };
+
+        el.btnResDlSelected.onclick = async () => {
+            const selected = state.results.filter((item, idx) => resultSelection.has(idx));
+            if (selected.length === 0) {
+                Toast.warning('请先勾选要下载的文件');
+                return;
+            }
+            await batchDownload(selected.map(item => ({ name: item.fileName, blob: item.blob })));
+        };
+
+        // ---- Upload Area (multiple Office files) ----
         FileUpload.createUploadArea(el.upload, {
             accept: '.docx,.xlsx',
-            multiple: false,
-            hint: '支持 Word (.docx) 和 Excel (.xlsx) 文件',
+            multiple: true,
+            hint: '支持多个 Word (.docx) 和 Excel (.xlsx) 文件',
             onFiles: async (files) => {
-                if (files.length === 0) return;
-                const file = files[0];
-                const ext = Utils.getExtension(file.name).toLowerCase();
-                if (ext !== 'docx' && ext !== 'xlsx') {
+                const officeFiles = files.filter(f => {
+                    const ext = Utils.getExtension(f.name).toLowerCase();
+                    return ext === 'docx' || ext === 'xlsx';
+                });
+                if (officeFiles.length === 0) {
                     Toast.warning('请选择 .docx 或 .xlsx 文件');
                     return;
                 }
-                try {
-                    state.file = file;
-                    state.arrayBuffer = await Utils.readAsArrayBuffer(file);
-                    renderFileInfo();
-                    showSections(true);
-                    Toast.success(`已加载 ${file.name}`);
-                } catch (e) {
-                    console.error('Failed to read file:', e);
-                    Toast.error('文件读取失败: ' + e.message);
+
+                Loading.show('正在读取文件...');
+                let added = 0;
+
+                for (let i = 0; i < officeFiles.length; i++) {
+                    const file = officeFiles[i];
+                    Loading.progress(Math.round((i + 1) / officeFiles.length * 100));
+                    Loading.setText(`正在读取 ${file.name}...`);
+                    try {
+                        const arrayBuffer = await Utils.readAsArrayBuffer(file);
+                        state.files.push({
+                            id: Utils.uid(),
+                            file,
+                            name: file.name,
+                            size: file.size,
+                            arrayBuffer,
+                            ext: Utils.getExtension(file.name).toLowerCase()
+                        });
+                        added++;
+                    } catch (e) {
+                        console.warn('Failed to read file:', file.name, e);
+                        Toast.warning(`${file.name} 读取失败，已跳过`);
+                    }
                 }
+
+                Loading.hide();
+
+                if (state.files.length === 0) {
+                    Toast.warning('没有成功读取任何文件');
+                    return;
+                }
+
+                clearResults();
+                renderFileList();
+                showSections(true);
+                Toast.success(`已添加 ${added} 个文件`);
             }
         });
 
-        // ---- Generate PDF ----
+        // ---- Clear all ----
+        el.btnClearAll.onclick = () => {
+            state.files = [];
+            clearResults();
+            renderFileList();
+            showSections(false);
+            Toast.info('已清空所有文件');
+        };
+
+        // ---- Generate PDF (batch) ----
         el.btnGenerate.onclick = async () => {
-            if (!state.file || !state.arrayBuffer) {
+            if (state.files.length === 0) {
                 Toast.warning('请先选择文件');
                 return;
             }
 
-            const ext = Utils.getExtension(state.file.name).toLowerCase();
+            const usedNames = new Set();
+            const failed = [];
+            let success = 0;
+
             Loading.show('正在转换...');
+            state.results = [];
+            resultSelection.clear();
+            el.resultsSection.classList.add('hidden');
 
-            try {
-                let pdfBytes;
+            for (let i = 0; i < state.files.length; i++) {
+                const item = state.files[i];
+                Loading.progress(Math.round(i / state.files.length * 100));
+                Loading.setText(`正在转换 ${item.name}（${i + 1}/${state.files.length}）...`);
 
-                if (ext === 'docx') {
-                    pdfBytes = await this._convertDocxToPdf(state.arrayBuffer);
-                } else if (ext === 'xlsx') {
-                    pdfBytes = await this._convertXlsxToPdf(state.arrayBuffer);
-                } else {
-                    throw new Error('不支持的文件格式');
+                try {
+                    let pdfBytes;
+                    if (item.ext === 'docx') {
+                        pdfBytes = await this._convertDocxToPdf(item.arrayBuffer);
+                    } else if (item.ext === 'xlsx') {
+                        pdfBytes = await this._convertXlsxToPdf(item.arrayBuffer);
+                    } else {
+                        throw new Error('不支持的文件格式');
+                    }
+
+                    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+                    const baseName = Utils.getBaseName(item.name) || '转换结果';
+                    state.results.push({
+                        fileName: uniqueName(`${baseName}.pdf`, usedNames),
+                        blob
+                    });
+                    success++;
+                } catch (err) {
+                    console.error('Office to PDF conversion failed:', item.name, err);
+                    failed.push(item.name);
                 }
+            }
 
-                const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-                Loading.hide();
+            Loading.hide();
 
-                const baseName = Utils.getBaseName(state.file.name);
-                const filename = `${baseName}_${new Date().toISOString().slice(0, 10)}.pdf`;
-                Utils.downloadBlob(blob, filename);
-                Toast.success('PDF 生成完成');
-            } catch (err) {
-                Loading.hide();
-                console.error('Office to PDF conversion failed:', err);
-                Toast.error('转换失败: ' + (err.message || err));
+            renderResultsList();
+
+            if (success === 0) {
+                Toast.error('转换失败，请检查文件格式');
+            } else if (failed.length > 0) {
+                Toast.warning(`成功 ${success} 个，失败 ${failed.length} 个：${failed.join('、')}`);
+            } else {
+                Toast.success(`PDF 生成完成，共 ${success} 个文件`);
             }
         };
     },

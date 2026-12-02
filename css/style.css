@@ -1221,6 +1221,43 @@ body::after { display: none; }
     margin-top: 4px;
 }
 
+/* ===== PDF Page Groups (batch) ===== */
+.pdf-page-group { margin-bottom: 20px; }
+
+.pdf-page-group:last-child { margin-bottom: 0; }
+
+.pdf-page-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+}
+
+.pdf-page-group-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+}
+
+.pdf-page-group-name {
+    font-size: 13px;
+    font-weight: 500;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pdf-page-group-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
 /* ===== Split Groups ===== */
 .split-groups { margin-top: 16px; }
 
