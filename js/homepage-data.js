@@ -48,46 +48,26 @@ const HOMEPAGE_DATA = {
         "route": "#/ppt"
     },
     {
-        "id": "stamp",
-        "icon": "🔏",
-        "iconClass": "stamp",
-        "title": "盖章工具",
-        "desc": "自定义印章 · 图片/PDF盖章 · 混合模式 · 批量导出",
-        "route": "#/stamp"
-    },
-    {
         "id": "word",
         "icon": "📝",
         "iconClass": "word",
         "title": "Word工具",
         "desc": "图片转Word · Word转图片 · 转PDF ",
         "route": "#/word"
-    },
-    {
-        "id": "doubao",
-        "icon": "🎯",
-        "iconClass": "doubao",
-        "title": "豆包去水印",
-        "desc": "自动识别比例 · 裁剪去除水印 · 批量处理 · 无损放大",
-        "route": "#/doubao"
     }
 ],
     changelog: {
-    "version": "v12.02.16",
-    "date": "2026年12月2日",
+    "version": "v12.28.14",
+    "date": "2026年12月28日",
     "sections": [
         {
-            "icon": "🆕",
-            "title": "新增功能",
+            "icon": "📋",
+            "title": "公告",
             "type": "new",
             "items": [
                 {
-                    "title": "PDF工具支持批量转换",
-                    "desc": "PDF转图片支持一次上传多个PDF、按文件分组选页批量转换；Office转PDF支持批量上传Word/Excel逐个转换，结果可单个下载或打包ZIP"
-                },
-                {
-                    "title": "图片转PDF支持批量输出",
-                    "desc": "新增输出方式选择：可合并为一个PDF，也可每张图片单独生成PDF并批量下载"
+                    "title": "YY工具箱正式上线",
+                    "desc": "本站之后不再更新，最新功能将全部更新至【YY工具箱】，下载地址https://gitee.com/liuyuying666/yytgjx/releases/download/v2.0.0/YY%E5%B7%A5%E5%85%B7%E7%AE%B1_2.0.0_%E5%AE%89%E8%A3%85%E7%A8%8B%E5%BA%8F.exe"
                 }
             ]
         }

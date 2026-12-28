@@ -16,6 +16,12 @@ const SITE_LINKS = [
                 "desc": "快速生成高清图表图片，支持：柱状图、折线图、面积图、条形图、饼状图、漏斗图、雷达图、矩阵气泡、词云图、桑基图和共现网络等十一种图表类型",
                 "url": "https://yytb.pages.dev/",
                 "icon": "📊"
+            },
+            {
+                "name": "YY工具箱",
+                "desc": "YY工具箱下载入口，点击即可下载程序",
+                "url": "https://gitee.com/liuyuying666/yytgjx/releases/download/v2.0.0/YY%E5%B7%A5%E5%85%B7%E7%AE%B1_2.0.0_%E5%AE%89%E8%A3%85%E7%A8%8B%E5%BA%8F.exe",
+                "icon": "📎"
             }
         ]
     },
