@@ -57,7 +57,7 @@ const HOMEPAGE_DATA = {
     }
 ],
     changelog: {
-    "version": "v12.28.14",
+    "version": "v12.28.15",
     "date": "2026年12月28日",
     "sections": [
         {
@@ -67,7 +67,7 @@ const HOMEPAGE_DATA = {
             "items": [
                 {
                     "title": "YY工具箱正式上线",
-                    "desc": "本站之后不再更新，最新功能将全部更新至【YY工具箱】，下载地址https://gitee.com/liuyuying666/yytgjx/releases/download/v2.0.0/YY%E5%B7%A5%E5%85%B7%E7%AE%B1_2.0.0_%E5%AE%89%E8%A3%85%E7%A8%8B%E5%BA%8F.exe"
+                    "desc": "本站之后不再更新，最新功能将全部更新至【YY工具箱】，下载地址详见推荐网站部分"
                 }
             ]
         }
