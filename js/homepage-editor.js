@@ -140,7 +140,6 @@
         { id: 'image', icon: '🖼️', iconClass: 'image', title: '图片工具', desc: '拼图 · 裁剪 · 压缩 · 转换 · 像素调整 · 水印添加', route: '#/image' },
         { id: 'pdf', icon: '📄', iconClass: 'pdf', title: 'PDF工具', desc: '转换 · 拆分 · 合并 · 压缩', route: '#/pdf' },
         { id: 'ppt', icon: '📊', iconClass: 'ppt', title: 'PPT工具', desc: '拆分 · 转换 · 压缩', route: '#/ppt' },
-        { id: 'stamp', icon: '🔏', iconClass: 'stamp', title: '盖章工具', desc: '自定义印章 · 图片/PDF盖章 · 混合模式 · 批量导出', route: '#/stamp' },
         { id: 'word', icon: '📝', iconClass: 'word', title: 'Word工具', desc: '图片转Word · Word转图片 · 转PDF', route: '#/word' },
     ];
 

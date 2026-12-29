@@ -478,7 +478,7 @@ function initGlobalDragDrop() {
     window._isSortableDrag = false;
 
     document.addEventListener('dragstart', e => {
-        if (e.target.closest('.sortable-item') || e.target.closest('.stamp-lib-item')) {
+        if (e.target.closest('.sortable-item')) {
             window._isSortableDrag = true;
         }
     });
@@ -538,7 +538,7 @@ function initGlobalDragDrop() {
             overlay.style.pointerEvents = '';
 
             if (target) {
-                const uploadArea = target.closest('.upload-area, .stamp-base-upload, .stamp-canvas-viewport');
+                const uploadArea = target.closest('.upload-area');
                 if (uploadArea) {
                     // Re-dispatch the drop event to the upload area
                     const dropEvent = new DragEvent('drop', {

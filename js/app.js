@@ -11,6 +11,12 @@ const App = {
         document.getElementById('btn-back').onclick = () => {
             window.location.hash = '';
         };
+
+        // 桌面版入口
+        const desktopBtn = document.getElementById('btn-desktop');
+        if (desktopBtn) {
+            desktopBtn.onclick = () => { window.location.hash = '/desktop'; };
+        }
     },
 
     _initialLoad: true,
@@ -28,6 +34,12 @@ const App = {
             backBtn.classList.remove('hidden');
         } else {
             backBtn.classList.add('hidden');
+        }
+
+        // 已经在桌面版页面里时，隐藏右上角的「桌面版」入口
+        const desktopBtn = document.getElementById('btn-desktop');
+        if (desktopBtn) {
+            desktopBtn.classList.toggle('hidden', section === 'desktop');
         }
 
         const isFirst = this._initialLoad;
@@ -56,14 +68,11 @@ const App = {
             case 'ppt':
                 PPTTools.render(content, sub || 'split');
                 break;
-            case 'stamp':
-                StampTools.render(content, sub || '');
-                break;
             case 'word':
                 WordTools.render(content, sub || 'img2word');
                 break;
-            case 'doubao':
-                DoubaoWatermark.render(content);
+            case 'desktop':
+                DesktopRelease.render(content);
                 break;
 
             default:
